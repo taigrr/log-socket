@@ -574,15 +574,21 @@ func Fatalln(args ...any) {
 }
 
 func Print(args ...any) {
-	Info(args...)
+	logger := Default()
+	logger.SetInfoDepth(1)
+	logger.Info(args...)
 }
 
 func Printf(format string, args ...any) {
-	Infof(format, args...)
+	logger := Default()
+	logger.SetInfoDepth(1)
+	logger.Infof(format, args...)
 }
 
 func Println(args ...any) {
-	Infoln(args...)
+	logger := Default()
+	logger.SetInfoDepth(1)
+	logger.Infoln(args...)
 }
 
 // fileInfo for getting which line in which file
