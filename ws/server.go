@@ -2,32 +2,45 @@ package ws
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	logger "github.com/taigrr/log-socket/v2/log"
 )
 
 var (
-	upgrader    = websocket.Upgrader{} // use default options
-	upgraderMux sync.RWMutex
+	acceptOptions    *websocket.AcceptOptions
+	acceptOptionsMux sync.RWMutex
 )
 
-// SetUpgrader replaces the default [websocket.Upgrader] used by
-// [LogSocketHandler].
-func SetUpgrader(u websocket.Upgrader) {
-	upgraderMux.Lock()
-	defer upgraderMux.Unlock()
-	upgrader = u
+// SetAcceptOptions replaces the [websocket.AcceptOptions] used by
+// [LogSocketHandler]. Passing nil restores the defaults, which only accept
+// same-origin requests.
+func SetAcceptOptions(opts *websocket.AcceptOptions) {
+	acceptOptionsMux.Lock()
+	defer acceptOptionsMux.Unlock()
+	if opts == nil {
+		acceptOptions = nil
+		return
+	}
+	optsCopy := *opts
+	optsCopy.Subprotocols = append([]string(nil), opts.Subprotocols...)
+	optsCopy.OriginPatterns = append([]string(nil), opts.OriginPatterns...)
+	acceptOptions = &optsCopy
 }
 
-func getUpgrader() websocket.Upgrader {
-	upgraderMux.RLock()
-	defer upgraderMux.RUnlock()
-	return upgrader
+func getAcceptOptions() *websocket.AcceptOptions {
+	acceptOptionsMux.RLock()
+	defer acceptOptionsMux.RUnlock()
+	if acceptOptions == nil {
+		return nil
+	}
+	optsCopy := *acceptOptions
+	return &optsCopy
 }
 
 func parseNamespaces(raw string) []string {
@@ -58,29 +71,29 @@ func LogSocketHandler(w http.ResponseWriter, r *http.Request) {
 	// Empty or missing means all namespaces.
 	namespaces := parseNamespaces(r.URL.Query().Get("namespaces"))
 
-	currentUpgrader := getUpgrader()
-	conn, err := currentUpgrader.Upgrade(w, r, nil)
+	conn, err := websocket.Accept(w, r, getAcceptOptions())
 	if err != nil {
-		logger.Error("upgrade:", err)
+		logger.Error("accept:", err)
 		return
 	}
-	defer conn.Close()
+	defer conn.CloseNow()
+	// gorilla/websocket imposed no read limit; keep that behavior.
+	conn.SetReadLimit(-1)
 
 	lc := logger.CreateClient(namespaces...)
 	defer lc.Destroy()
 	lc.SetLogLevel(logger.LTrace)
 	logger.Info("Websocket client attached.")
 
-	// Start a read pump so the server detects client disconnects promptly.
-	// Without this, a disconnected client is only noticed when WriteMessage
-	// fails, which can be delayed indefinitely when no logs are produced.
+	// Start a read pump so the server detects client disconnects promptly
+	// and responds to pings and close frames.
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
 	go func() {
 		defer cancel()
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			if _, _, err := conn.Read(ctx); err != nil {
 				return
 			}
 		}
@@ -89,12 +102,13 @@ func LogSocketHandler(w http.ResponseWriter, r *http.Request) {
 	for {
 		entry, ok := lc.GetContext(ctx)
 		if !ok {
-			// Context cancelled — client disconnected.
+			conn.Close(websocket.StatusGoingAway, "")
 			return
 		}
-		logJSON, _ := json.Marshal(entry)
-		if err := conn.WriteMessage(websocket.TextMessage, logJSON); err != nil {
-			logger.Warn("write:", err)
+		if err := wsjson.Write(ctx, conn, entry); err != nil {
+			if !errors.Is(err, context.Canceled) && websocket.CloseStatus(err) == -1 {
+				logger.Warn("write:", err)
+			}
 			return
 		}
 	}
