@@ -396,15 +396,21 @@ func (l Logger) Fatalln(args ...any) {
 
 // Handles print to info
 func (l Logger) Print(args ...any) {
+	// Account for this wrapper on the value copy, preserving the logger depth.
+	l.FileInfoDepth++
 	l.Info(args...)
 }
 
 // Handles formatted print to info
 func (l Logger) Printf(format string, args ...any) {
+	// Account for this wrapper on the value copy, preserving the logger depth.
+	l.FileInfoDepth++
 	l.Infof(format, args...)
 }
 
 // Handles print to info with new line
 func (l Logger) Println(args ...any) {
+	// Account for this wrapper on the value copy, preserving the logger depth.
+	l.FileInfoDepth++
 	l.Infoln(args...)
 }
