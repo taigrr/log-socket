@@ -1,33 +1,41 @@
 package ws
 
 import (
-	"encoding/json"
-	"net"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	logger "github.com/taigrr/log-socket/v2/log"
 )
 
-func TestSetUpgrader(t *testing.T) {
-	custom := websocket.Upgrader{
-		ReadBufferSize:  2048,
-		WriteBufferSize: 2048,
+func TestSetAcceptOptions(t *testing.T) {
+	SetAcceptOptions(&websocket.AcceptOptions{OriginPatterns: []string{"example.com"}})
+	defer SetAcceptOptions(nil)
+	current := getAcceptOptions()
+	if current == nil || len(current.OriginPatterns) != 1 || current.OriginPatterns[0] != "example.com" {
+		t.Errorf("OriginPatterns = %v, want [example.com]", current)
 	}
-	SetUpgrader(custom)
-	current := getUpgrader()
-	if current.ReadBufferSize != 2048 {
-		t.Errorf("ReadBufferSize = %d, want 2048", current.ReadBufferSize)
+	SetAcceptOptions(nil)
+	if getAcceptOptions() != nil {
+		t.Error("expected nil options after reset")
 	}
-	if current.WriteBufferSize != 2048 {
-		t.Errorf("WriteBufferSize = %d, want 2048", current.WriteBufferSize)
+}
+
+func dialTestServer(t *testing.T, url string) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.Dial(context.Background(), url, nil)
+	if err != nil {
+		t.Fatalf("failed to connect: %v", err)
 	}
-	// Reset to default
-	SetUpgrader(websocket.Upgrader{})
+	conn.SetReadLimit(-1)
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	return conn
 }
 
 func TestLogSocketHandler_NonWebSocket(t *testing.T) {
@@ -42,21 +50,15 @@ func TestLogSocketHandler_NonWebSocket(t *testing.T) {
 }
 
 func TestLogSocketHandler_WebSocket(t *testing.T) {
-	// Set upgrader with permissive origin check for testing
-	SetUpgrader(websocket.Upgrader{
-		CheckOrigin: func(r *http.Request) bool { return true },
-	})
-	defer SetUpgrader(websocket.Upgrader{})
+	// Use a permissive origin check for testing
+	SetAcceptOptions(&websocket.AcceptOptions{InsecureSkipVerify: true})
+	defer SetAcceptOptions(nil)
 
 	server := httptest.NewServer(http.HandlerFunc(LogSocketHandler))
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer conn.Close()
+	conn := dialTestServer(t, wsURL)
 
 	waitForWebSocketEntry(t, conn, func(entry logger.Entry) bool {
 		return entry.Namespace == logger.DefaultNamespace && entry.Output == "Websocket client attached."
@@ -76,21 +78,15 @@ func TestLogSocketHandler_WebSocket(t *testing.T) {
 }
 
 func TestLogSocketHandler_NamespaceFilter(t *testing.T) {
-	SetUpgrader(websocket.Upgrader{
-		CheckOrigin: func(r *http.Request) bool { return true },
-	})
-	defer SetUpgrader(websocket.Upgrader{})
+	SetAcceptOptions(&websocket.AcceptOptions{InsecureSkipVerify: true})
+	defer SetAcceptOptions(nil)
 
 	server := httptest.NewServer(http.HandlerFunc(LogSocketHandler))
 	defer server.Close()
 
 	// Connect with namespace filter
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws?namespaces=filtered-ns"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer conn.Close()
+	conn := dialTestServer(t, wsURL)
 
 	// Send a log to a different namespace — it should NOT be received.
 	otherLogger := logger.NewLogger("other-ns")
@@ -119,18 +115,15 @@ func TestLogSocketHandler_NamespaceFilter(t *testing.T) {
 
 func waitForWebSocketEntry(t *testing.T, conn *websocket.Conn, match func(logger.Entry) bool) logger.Entry {
 	t.Helper()
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
 	for i := 0; i < 10; i++ {
-		_, message, err := conn.ReadMessage()
-		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		var entry logger.Entry
+		if err := wsjson.Read(ctx, conn, &entry); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
 				return logger.Entry{}
 			}
 			t.Fatalf("failed to read message: %v", err)
-		}
-		var entry logger.Entry
-		if err := json.Unmarshal(message, &entry); err != nil {
-			t.Fatalf("failed to unmarshal entry: %v", err)
 		}
 		if match(entry) {
 			return entry
@@ -167,20 +160,14 @@ func TestParseNamespaces(t *testing.T) {
 }
 
 func TestLogSocketHandler_NamespaceFilter_TrimsWhitespace(t *testing.T) {
-	SetUpgrader(websocket.Upgrader{
-		CheckOrigin: func(r *http.Request) bool { return true },
-	})
-	defer SetUpgrader(websocket.Upgrader{})
+	SetAcceptOptions(&websocket.AcceptOptions{InsecureSkipVerify: true})
+	defer SetAcceptOptions(nil)
 
 	server := httptest.NewServer(http.HandlerFunc(LogSocketHandler))
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws?namespaces=%20filtered-ns%20,%20other-ns%20"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer conn.Close()
+	conn := dialTestServer(t, wsURL)
 
 	filteredLogger := logger.NewLogger("filtered-ns")
 	done := make(chan struct{})
@@ -211,15 +198,12 @@ func TestLogSocketHandler_NamespaceFilter_TrimsWhitespace(t *testing.T) {
 
 func waitForWebSocketEntryWithDeadline(t *testing.T, conn *websocket.Conn, timeout time.Duration, match func(logger.Entry) bool) logger.Entry {
 	t.Helper()
-	conn.SetReadDeadline(time.Now().Add(timeout))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	for {
-		_, message, err := conn.ReadMessage()
-		if err != nil {
-			t.Fatalf("failed to read message: %v", err)
-		}
 		var entry logger.Entry
-		if err := json.Unmarshal(message, &entry); err != nil {
-			t.Fatalf("failed to unmarshal entry: %v", err)
+		if err := wsjson.Read(ctx, conn, &entry); err != nil {
+			t.Fatalf("failed to read message: %v", err)
 		}
 		if match(entry) {
 			return entry

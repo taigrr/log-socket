@@ -257,7 +257,7 @@ apiLogger.Info("Message in api namespace")
 
 ## Dependencies
 
-- [gorilla/websocket](https://github.com/gorilla/websocket) for WebSocket support
+- [coder/websocket](https://github.com/coder/websocket) for WebSocket support
 
 ## Notes
 

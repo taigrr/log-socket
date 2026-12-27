@@ -240,7 +240,7 @@ Still embeds viewer.html, but HTML now includes:
 ## Go Version & Dependencies
 
 - **Go version**: 1.26.1 (specified in go.mod)
-- **Only external dependency**: `github.com/gorilla/websocket v1.5.3`
+- **Only external dependency**: `github.com/coder/websocket v1.8.17`
 
 ## Naming Conventions & Style
 
